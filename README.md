@@ -1,97 +1,90 @@
-# 🕵️ subtakeover
-
-> ⚡ A lightweight, dependency-light bash scanner for detecting **subdomain takeover** vulnerabilities — dangling CNAMEs pointing to unclaimed third-party services.
-
-[![Bash](https://img.shields.io/badge/Bash-4EAA25?style=flat&logo=gnubash&logoColor=white)](https://www.gnu.org/software/bash/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
-[![Made by Rishu Rana](https://img.shields.io/badge/made%20by-Rishu%20Rana-blueviolet)](https://x.com/Rishurana2867)
 
 ---
 
-## 🎯 What it does
+## 🔍 Can't find your file's path?
 
-`subtakeover.sh` finds **dangling DNS records** that point to third-party services (GitHub Pages, S3, Heroku, Azure, Netlify, and 25+ more) which have since been deleted or unclaimed — meaning anyone can claim that service and serve content on your subdomain.
-
-It:
-
-1. 🔎 Resolves each host's CNAME chain
-2. 🌐 Resolves its A record (to catch fully dangling records)
-3. 📡 Fetches the HTTP(S) response
-4. 🧬 Matches the CNAME + response body against a fingerprint database of 30 vulnerable services
-5. 🚩 Flags each host as **VULNERABLE**, **CHECK**, or **NOT VULNERABLE**
-
-> ⚠️ This is a **triage tool**, not a final verdict — always manually confirm a `VULNERABLE` or `CHECK` hit (and have authorization to test the target) before reporting it.
-
----
-
-## 🎨 Understanding the colored output
-
-Every result you see is color-coded so you can tell the severity at a glance:
-
-| Color | Label | What it means |
-|-------|-------|----------------|
-| 🔴 **Red** | `[VULNERABLE - SUBDOMAIN TAKEOVER]` | The CNAME points to a known-vulnerable service **and** the HTTP response confirms that service's "not claimed" page. This is the strongest automated signal — go verify and report it. |
-| 🟡 **Yellow** | `[CHECK - VERIFY MANUALLY]` | The CNAME matches a vulnerable-service pattern, but either (a) the host has no resolving IP at all (a dangling record — often *even more* exploitable, just unconfirmed by this script), or (b) the response body didn't match the expected fingerprint text. Either way: don't ignore this, check it by hand. |
-| 🟢 **Green** | `[NOT VULNERABLE - NO TAKEOVER FOUND]` (single-domain mode) / `[OK]` (file/folder mode, verbose only) | No known takeover fingerprint matched. The target looks clean against the current fingerprint database. |
-
-For a **single target**, you will *always* see either a red/yellow hit, or an explicit green "NOT VULNERABLE" line — there's never a silent/blank result.
-
-For a **file or folder scan**, only hits (red/yellow) print by default, to avoid flooding your terminal with hundreds of "clean" lines. Turn on verbose mode (see below) if you want every single host printed, including clean ones.
-
----
-
-## ✨ Features
-
-- 🖱️ **Interactive mode** — just run it, answer a few prompts, no flags to memorize
-- 📁 **Scan a single domain, a file, or an entire folder of `.txt` files** — point it anywhere on disk
-- ⚙️ Flag-based mode for scripting / CI pipelines
-- 🚀 Parallel scanning via `xargs` (configurable worker count)
-- ⏱️ Configurable per-host timeout
-- 🔬 Verbose mode to see every host checked, not just hits
-- 💾 Save results just by typing a file name — saved straight to your home directory
-- 🔄 Built-in self-update (`-u`)
-- 🪶 Zero exotic dependencies — just `bash`, `curl`, and `dig`/`host`
-- 🧩 Easily extensible fingerprint array
-
----
-
-## 📦 Installation
-
-### Option A — Install as a global command (recommended)
-
-Run this once, and you'll be able to type `subtakeover` from **any folder**, forever.
+If you're not sure where a subdomains file actually lives, search your whole home folder for it:
 
 ```bash
-git clone https://github.com/Rishurana2867/subtakeover.git
-cd subtakeover
-sudo cp subtakeover.sh /usr/local/bin/subtakeover
-sudo chmod +x /usr/local/bin/subtakeover
+find ~ -type f -name "subdomains.txt" 2>/dev/null
 ```
 
-Then from anywhere:
+This prints the full real path — paste that exact path when the script asks for it. If you give the script a path that doesn't exist, it now prints this exact command automatically, with your filename already filled in, so you can just copy-paste it.
+
+---
+
+## 🏳️ Flags (scripting / CI mode)
+
+For automation you can skip the interactive prompts entirely:
+
+| Flag | Description                                      | Default |
+|------|---------------------------------------------------|---------|
+| `-d` | Single domain/subdomain to check                   | —       |
+| `-l` | Path to file of subdomains (one per line)          | —       |
+| `-o` | Save results to this file                          | —       |
+| `-t` | Parallel worker count                              | 10      |
+| `-T` | Per-host network timeout (seconds)                 | 8       |
+| `-v` | Verbose — show reasoning for every host, not just hits | off |
+| `-u` | Self-update to the latest version from GitHub     | —       |
+| `-V` | Show version and exit                              | —       |
+| `-h` | Show help                                          | —       |
 
 ```bash
-subtakeover
-```
-
-### Option B — Run it locally without installing
-
-```bash
-git clone https://github.com/Rishurana2867/subtakeover.git
-cd subtakeover
-chmod +x subtakeover.sh
-./subtakeover.sh
+subtakeover -d test.example.com
+subtakeover -l ~/recon/targets/subdomains.txt -o results.txt -t 20 -v
 ```
 
 ---
 
-## 🚀 Usage — Interactive mode walkthrough (step by step)
-
-Just run:
+## 🔄 Updating
 
 ```bash
-subtakeover
+sudo subtakeover -u      # if installed globally (sudo needed — /usr/local/bin is root-owned)
+./subtakeover.sh -u      # if running from the cloned repo
 ```
 
-### Step 1 — Choose what to scan
+---
+
+## 🧬 Fingerprint coverage
+
+GitHub Pages, Heroku, Amazon S3, Azure (Web Apps / Blob Storage / Traffic Manager / Cloud Service), CloudFront, Fastly, Pantheon, WordPress.com, Tumblr, Shopify, Zendesk, Statuspage.io, Surge.sh, Bitbucket Pages, Ghost, Desk.com, Unbounce, Webflow, Intercom, Help Scout, ReadMe.io, WP Engine, Netlify, Teamwork, UserVoice, Ngrok, and more.
+
+Pull requests adding new/updated fingerprints are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
+## 🗺️ Roadmap
+
+- [ ] Optional `nuclei -tags takeover` / `subzy` cross-check fallback
+- [ ] Wildcard DNS detection to reduce false positives
+- [ ] JSON output format
+- [ ] Docker image
+- [ ] One-line install script (`curl ... | bash`)
+
+---
+
+## ⚖️ Disclaimer
+
+This tool is intended for **authorized security testing only** (bug bounty programs you're enrolled in, or systems you own/have explicit permission to test). The author is not responsible for misuse. Always follow the scope and rules of engagement of the program you're testing.
+
+---
+
+## 🤝 Contributing
+
+Issues and PRs are welcome — especially new fingerprints, false-positive reports, and performance improvements. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
+## 👤 Author
+
+**Rishu Rana** — independent security researcher / bug bounty hunter (HackerOne, Bugcrowd, YesWeHack, Intigriti)
+
+- 🐦 Twitter/X: [@Rishurana2867](https://x.com/Rishurana2867)
+- 💼 LinkedIn: [linkedin.com/in/rishurana2867](https://linkedin.com/in/rishurana2867)
+- 🐙 GitHub: [Rishurana2867](https://github.com/Rishurana2867)
+
+---
+
+## 📄 License
+
+MIT — see [LICENSE](LICENSE).

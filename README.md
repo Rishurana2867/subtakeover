@@ -74,6 +74,19 @@ Parallel workers [default 10]: 20
 
 No need to copy your files into the script's folder — give it any path.
 
+## 🔍 Can't find your file's path?
+
+If you're not sure where `subdomains.txt` (or any file) actually lives, search your whole home folder for it:
+
+```bash
+find ~ -type f -name "subdomains.txt" 2>/dev/null
+```
+
+This prints the full real path (e.g. `/home/kali/recon/targets/subdomains.txt`) — paste that exact path when the script asks for it. Works for any filename, just swap `subdomains.txt` for whatever you're looking for.
+
+> 💡 If the script can't find a file you gave it, it will now print this exact command for you automatically, with your filename already filled in.
+
+
 ### Option B — Flag mode (for scripting/CI)
 
 ```bash

@@ -15,19 +15,23 @@
 #   GitHub    : github.com/Rishurana2867
 #
 #   A lightweight, dependency-light subdomain takeover scanner.
-#   Give it a single domain or a file of subdomains and it will:
-#     1. Resolve each host and pull its CNAME chain
-#     2. Fetch the HTTP(S) response body/headers
-#     3. Match both against a fingerprint database of services
-#        known to be vulnerable to subdomain takeover
-#     4. Flag anything that looks dangling / takeover-able
 #
-#   Usage:
-#     ./subtakeover.sh -d example.com              # single domain
-#     ./subtakeover.sh -l subdomains.txt           # file, one host per line
-#     ./subtakeover.sh -l subdomains.txt -o out.txt -t 20 -v
+#   TWO WAYS TO RUN IT:
 #
-#   Dependencies: bash, dig (or host), curl. Optional: parallel/xargs for speed.
+#   1) Interactive mode (just run it with no flags) - it will ask you
+#      whether you want to scan a single target or a file/folder, and
+#      you can point it at a path ANYWHERE on disk - no need to move
+#      your subdomains.txt into this script's folder.
+#
+#        ./subtakeover.sh
+#
+#   2) Flag mode (for scripting / CI / piping into other tools):
+#
+#        ./subtakeover.sh -d example.com
+#        ./subtakeover.sh -l /full/or/relative/path/to/subdomains.txt
+#        ./subtakeover.sh -l subdomains.txt -o out.txt -t 20 -v
+#
+#   Dependencies: bash, dig (or host), curl. Optional: xargs for speed.
 #
 # ---------------------------------------------------------------------------
 
@@ -46,6 +50,8 @@ BANNER="\033[1;36m"
 OK="\033[1;32m"
 WARN="\033[1;33m"
 VULN="\033[1;31m"
+BOLD="\033[1m"
+DIM="\033[2m"
 RESET="\033[0m"
 
 # ----------------------------- usage ----------------------------------------
@@ -54,13 +60,16 @@ usage() {
 subtakeover.sh - Subdomain Takeover Scanner
 Created by Rishu Rana (@Rishurana2867 on Twitter/X, linkedin.com/in/rishurana2867)
 
-Usage:
+Run with no arguments for interactive mode (recommended):
+  $0
+
+Or use flags directly for scripting:
   $0 -d <domain>            Scan a single host
-  $0 -l <file>               Scan every host listed in <file> (one per line)
+  $0 -l <file>               Scan every host listed in <file> (any path, one per line)
 
 Options:
   -d <domain>     Single domain/subdomain to check
-  -l <file>       File containing a list of subdomains (one per line)
+  -l <file>       Path to a file containing a list of subdomains (one per line)
   -o <file>       Write results to <file> as well as stdout
   -t <n>          Number of parallel workers (default: 10)
   -T <n>          Per-host network timeout in seconds (default: 8)
@@ -69,32 +78,26 @@ Options:
 
 Examples:
   $0 -d test.example.com
-  $0 -l subdomains.txt -o takeover-results.txt -t 20 -v
+  $0 -l ~/recon/targets/subdomains.txt -o takeover-results.txt -t 20 -v
 EOF
     exit 1
 }
 
 # ----------------------------- arg parsing -----------------------------------
-while getopts "d:l:o:t:T:vh" opt; do
-    case "$opt" in
-        d) SINGLE_DOMAIN="$OPTARG" ;;
-        l) INPUT_FILE="$OPTARG" ;;
-        o) OUTPUT_FILE="$OPTARG" ;;
-        t) THREADS="$OPTARG" ;;
-        T) TIMEOUT="$OPTARG" ;;
-        v) VERBOSE=1 ;;
-        h) usage ;;
-        *) usage ;;
-    esac
-done
-
-if [[ -z "$SINGLE_DOMAIN" && -z "$INPUT_FILE" ]]; then
-    usage
-fi
-
-if [[ -n "$INPUT_FILE" && ! -f "$INPUT_FILE" ]]; then
-    echo "[!] Input file not found: $INPUT_FILE" >&2
-    exit 1
+# Only parse flags if at least one was actually passed. Zero args -> interactive mode.
+if [[ $# -gt 0 ]]; then
+    while getopts "d:l:o:t:T:vh" opt; do
+        case "$opt" in
+            d) SINGLE_DOMAIN="$OPTARG" ;;
+            l) INPUT_FILE="$OPTARG" ;;
+            o) OUTPUT_FILE="$OPTARG" ;;
+            t) THREADS="$OPTARG" ;;
+            T) TIMEOUT="$OPTARG" ;;
+            v) VERBOSE=1 ;;
+            h) usage ;;
+            *) usage ;;
+        esac
+    done
 fi
 
 # ----------------------------- dependency check ------------------------------
@@ -118,7 +121,6 @@ fi
 # ----------------------------- fingerprint database --------------------------
 # Format per line:  "cname_pattern|body_or_header_fingerprint|service_name"
 # Pattern matching is case-insensitive substring matching.
-# This list covers the most common takeover-prone services; extend as needed.
 FINGERPRINTS=(
 "github.io|There isn't a GitHub Pages site here|GitHub Pages"
 "herokuapp.com|No such app|Heroku"
@@ -156,7 +158,6 @@ FINGERPRINTS=(
 
 # ----------------------------- helpers ---------------------------------------
 log() {
-    # $1 = level (INFO/VULN/WARN), $2 = message
     local level="$1"; shift
     local msg="$*"
     local line
@@ -168,7 +169,6 @@ log() {
     esac
     echo -e "$line"
     if [[ -n "$OUTPUT_FILE" ]]; then
-        # strip color codes for the file
         echo "$msg" | sed -E 's/\x1B\[[0-9;]*[a-zA-Z]//g' >> "$OUTPUT_FILE"
     fi
 }
@@ -193,7 +193,7 @@ resolves_ip() {
 
 check_host() {
     local host="$1"
-    host="$(echo "$host" | xargs)"  # trim whitespace
+    host="$(echo "$host" | xargs)"
     [[ -z "$host" ]] && return
 
     local cname
@@ -203,7 +203,6 @@ check_host() {
     ip=$(resolves_ip "$host")
 
     local body=""
-    local headers=""
     if command -v curl >/dev/null 2>&1; then
         body=$(curl -s $INSECURE_CURL --max-time "$TIMEOUT" -L "https://$host" 2>/dev/null)
         if [[ -z "$body" ]]; then
@@ -237,20 +236,14 @@ check_host() {
         fi
     done
 
-    if [[ "$matched" -eq 0 ]]; then
-        if [[ "$VERBOSE" -eq 1 ]]; then
-            log OK "$host -> CNAME: ${cname:-none} | IP: ${ip:-unresolved} | no known takeover fingerprint matched"
-        fi
+    if [[ "$matched" -eq 0 && "$VERBOSE" -eq 1 ]]; then
+        log OK "$host -> CNAME: ${cname:-none} | IP: ${ip:-unresolved} | no known takeover fingerprint matched"
     fi
 }
 
 export -f check_host get_cname resolves_ip log
 export RESOLVER TIMEOUT OUTPUT_FILE VERBOSE INSECURE_CURL BANNER OK WARN VULN RESET
-for i in "${!FINGERPRINTS[@]}"; do
-    export "FP_$i=${FINGERPRINTS[$i]}"
-done
 
-# ----------------------------- banner -----------------------------------------
 print_banner() {
     echo -e "${BANNER}"
     echo "   ████████╗ █████╗ ██╗  ██╗███████╗ ██████╗ ██╗   ██╗███████╗██████╗ "
@@ -268,8 +261,87 @@ print_banner() {
     echo -e "${RESET}"
 }
 
+# ----------------------------- interactive mode -------------------------------
+run_interactive() {
+    print_banner
+    echo -e "${BOLD}What do you want to scan?${RESET}"
+    echo "  1) A single target (e.g. sub.example.com)"
+    echo "  2) A file of subdomains (give the full path — it can live anywhere on disk)"
+    echo "  3) Every .txt file inside a folder (batch mode)"
+    echo ""
+    local choice
+    read -rp "Enter choice [1-3]: " choice
+
+    case "$choice" in
+        1)
+            read -rp "Enter the target domain/subdomain: " SINGLE_DOMAIN
+            ;;
+        2)
+            read -rp "Enter the full path to your subdomains file: " INPUT_FILE
+            INPUT_FILE="${INPUT_FILE/#\~/$HOME}"   # expand leading ~
+            if [[ ! -f "$INPUT_FILE" ]]; then
+                echo -e "${WARN}[!] File not found: $INPUT_FILE${RESET}"
+                exit 1
+            fi
+            ;;
+        3)
+            local folder
+            read -rp "Enter the folder path to scan (all .txt files inside it): " folder
+            folder="${folder/#\~/$HOME}"
+            if [[ ! -d "$folder" ]]; then
+                echo -e "${WARN}[!] Folder not found: $folder${RESET}"
+                exit 1
+            fi
+            local tmp_combined
+            tmp_combined=$(mktemp)
+            find "$folder" -maxdepth 1 -type f -name "*.txt" -exec cat {} + > "$tmp_combined"
+            if [[ ! -s "$tmp_combined" ]]; then
+                echo -e "${WARN}[!] No .txt files with content found in: $folder${RESET}"
+                rm -f "$tmp_combined"
+                exit 1
+            fi
+            INPUT_FILE="$tmp_combined"
+            ;;
+        *)
+            echo "Invalid choice. Exiting."
+            exit 1
+            ;;
+    esac
+
+    echo ""
+    read -rp "Save results to a file? Enter a path, or press Enter to skip: " OUTPUT_FILE
+    if [[ -n "$OUTPUT_FILE" ]]; then
+        OUTPUT_FILE="${OUTPUT_FILE/#\~/$HOME}"
+    fi
+
+    read -rp "Verbose mode? Show every host, not just hits (y/N): " verbose_ans
+    if [[ "$verbose_ans" =~ ^[Yy]$ ]]; then
+        VERBOSE=1
+    fi
+
+    if [[ -n "$INPUT_FILE" ]]; then
+        read -rp "Parallel workers [default 10]: " threads_ans
+        THREADS="${threads_ans:-10}"
+    fi
+
+    echo ""
+}
+
 # ----------------------------- main -------------------------------------------
-print_banner
+if [[ $# -eq 0 ]]; then
+    run_interactive
+else
+    print_banner
+fi
+
+if [[ -z "$SINGLE_DOMAIN" && -z "$INPUT_FILE" ]]; then
+    usage
+fi
+
+if [[ -n "$INPUT_FILE" && ! -f "$INPUT_FILE" ]]; then
+    echo "[!] Input file not found: $INPUT_FILE" >&2
+    exit 1
+fi
 
 if [[ -n "$OUTPUT_FILE" ]]; then
     : > "$OUTPUT_FILE"

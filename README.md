@@ -69,7 +69,7 @@ chmod +x subtakeover.sh
 
 GitHub Pages, Heroku, Amazon S3, Azure (Web Apps / Blob Storage / Traffic Manager / Cloud Service), CloudFront, Fastly, Pantheon, WordPress.com, Tumblr, Shopify, Zendesk, Statuspage.io, Surge.sh, Bitbucket Pages, Ghost, Desk.com, Unbounce, Webflow, Intercom, Help Scout, ReadMe.io, WP Engine, Netlify, Teamwork, UserVoice, Ngrok, and more.
 
-Pull requests adding new/updated fingerprints are welcome — see [Contributing](#contributing).
+Pull requests adding new/updated fingerprints are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Roadmap
 
@@ -84,7 +84,7 @@ This tool is intended for authorized security testing only (bug bounty programs 
 
 ## Contributing
 
-Issues and PRs are welcome — especially new fingerprints, false-positive reports, and performance improvements. Please open an issue first for larger changes.
+Issues and PRs are welcome — especially new fingerprints, false-positive reports, and performance improvements. Please open an issue first for larger changes. See [CONTRIBUTING.md](CONTRIBUTING.md) for details on adding fingerprints.
 
 ## Author
 

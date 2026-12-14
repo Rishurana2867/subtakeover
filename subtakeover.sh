@@ -37,6 +37,10 @@
 
 set -uo pipefail
 
+# ----------------------------- version / update source -----------------------
+VERSION="1.2.0"
+UPDATE_URL="https://raw.githubusercontent.com/Rishurana2867/subtakeover/main/subtakeover.sh"
+
 # ----------------------------- defaults -------------------------------------
 INPUT_FILE=""
 SINGLE_DOMAIN=""
@@ -57,7 +61,7 @@ RESET="\033[0m"
 # ----------------------------- usage ----------------------------------------
 usage() {
     cat <<EOF
-subtakeover.sh - Subdomain Takeover Scanner
+subtakeover.sh v${VERSION} - Subdomain Takeover Scanner
 Created by Rishu Rana (@Rishurana2867 on Twitter/X, linkedin.com/in/rishurana2867)
 
 Run with no arguments for interactive mode (recommended):
@@ -74,19 +78,73 @@ Options:
   -t <n>          Number of parallel workers (default: 10)
   -T <n>          Per-host network timeout in seconds (default: 8)
   -v              Verbose mode (show CNAME + reason for every host, not just hits)
+  -u              Update this script to the latest version from GitHub
+  -V              Show version and exit
   -h              Show this help message
 
 Examples:
   $0 -d test.example.com
   $0 -l ~/recon/targets/subdomains.txt -o takeover-results.txt -t 20 -v
+  $0 -u
 EOF
     exit 1
+}
+
+# ----------------------------- self-update ------------------------------------
+# Downloads the latest subtakeover.sh from the GitHub repo and replaces this
+# file in place, preserving its executable permission. Keeps a one-step backup
+# (subtakeover.sh.bak) in case the update needs to be rolled back.
+update_self() {
+    echo -e "${BANNER}[*] Checking for the latest version of subtakeover.sh...${RESET}"
+
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "[!] 'curl' is required to self-update but was not found." >&2
+        exit 1
+    fi
+
+    local script_path
+    script_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+
+    local tmp_new
+    tmp_new="$(mktemp)"
+
+    if ! curl -fsSL "$UPDATE_URL" -o "$tmp_new"; then
+        echo "[!] Update failed — could not download from:" >&2
+        echo "    $UPDATE_URL" >&2
+        echo "    Check your internet connection or update the URL if the repo moved." >&2
+        rm -f "$tmp_new"
+        exit 1
+    fi
+
+    if [[ ! -s "$tmp_new" ]]; then
+        echo "[!] Update failed — downloaded file was empty." >&2
+        rm -f "$tmp_new"
+        exit 1
+    fi
+
+    local remote_version
+    remote_version=$(grep -m1 '^VERSION=' "$tmp_new" | cut -d'"' -f2)
+
+    if [[ -n "$remote_version" && "$remote_version" == "$VERSION" ]]; then
+        echo -e "${OK}[OK] You're already on the latest version (v${VERSION}).${RESET}"
+        rm -f "$tmp_new"
+        exit 0
+    fi
+
+    cp -f "$script_path" "${script_path}.bak" 2>/dev/null || true
+    chmod +x "$tmp_new"
+    mv "$tmp_new" "$script_path"
+
+    echo -e "${OK}[OK] Updated: v${VERSION} -> v${remote_version:-unknown}${RESET}"
+    echo "[*] Previous version backed up to: ${script_path}.bak"
+    echo "[*] Run the script again to use the new version."
+    exit 0
 }
 
 # ----------------------------- arg parsing -----------------------------------
 # Only parse flags if at least one was actually passed. Zero args -> interactive mode.
 if [[ $# -gt 0 ]]; then
-    while getopts "d:l:o:t:T:vh" opt; do
+    while getopts "d:l:o:t:T:vuVh" opt; do
         case "$opt" in
             d) SINGLE_DOMAIN="$OPTARG" ;;
             l) INPUT_FILE="$OPTARG" ;;
@@ -94,6 +152,8 @@ if [[ $# -gt 0 ]]; then
             t) THREADS="$OPTARG" ;;
             T) TIMEOUT="$OPTARG" ;;
             v) VERBOSE=1 ;;
+            u) update_self ;;
+            V) echo "subtakeover.sh v${VERSION}"; exit 0 ;;
             h) usage ;;
             *) usage ;;
         esac
@@ -253,7 +313,7 @@ print_banner() {
     echo "      ██║   ██║  ██║██║  ██╗███████╗╚██████╔╝ ╚████╔╝ ███████╗██║  ██║"
     echo "      ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝ ╚═════╝   ╚═══╝  ╚══════╝╚═╝  ╚═╝"
     echo ""
-    echo "   Subdomain Takeover Scanner"
+    echo "   Subdomain Takeover Scanner — v${VERSION}"
     echo "   Created by Rishu Rana"
     echo "   Twitter/X : @Rishurana2867"
     echo "   LinkedIn  : linkedin.com/in/rishurana2867"
@@ -280,7 +340,12 @@ run_interactive() {
             read -rp "Enter the full path to your subdomains file: " INPUT_FILE
             INPUT_FILE="${INPUT_FILE/#\~/$HOME}"   # expand leading ~
             if [[ ! -f "$INPUT_FILE" ]]; then
+                local fname
+                fname="$(basename "$INPUT_FILE")"
                 echo -e "${WARN}[!] File not found: $INPUT_FILE${RESET}"
+                echo -e "${DIM}    Not sure of the exact path? Find it with:${RESET}"
+                echo -e "${DIM}      find ~ -type f -name \"$fname\" 2>/dev/null${RESET}"
+                echo -e "${DIM}    That searches your whole home folder and prints the real path to paste in.${RESET}"
                 exit 1
             fi
             ;;
@@ -290,6 +355,8 @@ run_interactive() {
             folder="${folder/#\~/$HOME}"
             if [[ ! -d "$folder" ]]; then
                 echo -e "${WARN}[!] Folder not found: $folder${RESET}"
+                echo -e "${DIM}    Not sure of the exact path? Find it with:${RESET}"
+                echo -e "${DIM}      find ~ -type d -name \"$(basename "$folder")\" 2>/dev/null${RESET}"
                 exit 1
             fi
             local tmp_combined
@@ -340,6 +407,9 @@ fi
 
 if [[ -n "$INPUT_FILE" && ! -f "$INPUT_FILE" ]]; then
     echo "[!] Input file not found: $INPUT_FILE" >&2
+    echo "    Not sure of the exact path? Find it with:" >&2
+    echo "      find ~ -type f -name \"$(basename "$INPUT_FILE")\" 2>/dev/null" >&2
+    echo "    That searches your whole home folder and prints the real path to use." >&2
     exit 1
 fi
 

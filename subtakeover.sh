@@ -38,7 +38,7 @@
 set -uo pipefail
 
 # ----------------------------- version / update source -----------------------
-VERSION="1.2.0"
+VERSION="1.3.0"
 UPDATE_URL="https://raw.githubusercontent.com/Rishurana2867/subtakeover/main/subtakeover.sh"
 
 # ----------------------------- defaults -------------------------------------
@@ -54,9 +54,15 @@ BANNER="\033[1;36m"
 OK="\033[1;32m"
 WARN="\033[1;33m"
 VULN="\033[1;31m"
+SAFE="\033[1;32m"
 BOLD="\033[1m"
 DIM="\033[2m"
 RESET="\033[0m"
+
+# Tracks whether the most recent check_host call (direct, non-xargs call only —
+# i.e. single-domain mode) found anything. Used to print an explicit
+# NOT VULNERABLE line when nothing matched.
+LAST_MATCHED=0
 
 # ----------------------------- usage ----------------------------------------
 usage() {
@@ -222,9 +228,10 @@ log() {
     local msg="$*"
     local line
     case "$level" in
-        VULN) line=$(printf "${VULN}[VULNERABLE]${RESET} %s" "$msg") ;;
-        WARN) line=$(printf "${WARN}[CHECK]${RESET} %s" "$msg") ;;
+        VULN) line=$(printf "${VULN}${BOLD}[VULNERABLE - SUBDOMAIN TAKEOVER]${RESET} %s" "$msg") ;;
+        WARN) line=$(printf "${WARN}${BOLD}[CHECK - VERIFY MANUALLY]${RESET} %s" "$msg") ;;
         OK)   line=$(printf "${OK}[OK]${RESET} %s" "$msg") ;;
+        SAFE) line=$(printf "${SAFE}${BOLD}[NOT VULNERABLE - NO TAKEOVER FOUND]${RESET} %s" "$msg") ;;
         *)    line=$(printf "[*] %s" "$msg") ;;
     esac
     echo -e "$line"
@@ -299,6 +306,8 @@ check_host() {
     if [[ "$matched" -eq 0 && "$VERBOSE" -eq 1 ]]; then
         log OK "$host -> CNAME: ${cname:-none} | IP: ${ip:-unresolved} | no known takeover fingerprint matched"
     fi
+
+    LAST_MATCHED="$matched"
 }
 
 export -f check_host get_cname resolves_ip log
@@ -376,11 +385,18 @@ run_interactive() {
     esac
 
     echo ""
-    read -rp "Save results to a file? Enter a path, or press Enter to skip: " OUTPUT_FILE
+    echo -e "${DIM}Just give a plain file name (e.g. results.txt) — it will be saved in your home${RESET}"
+    echo -e "${DIM}directory (~). If you type a full path instead, that path is used as-is.${RESET}"
+    read -rp "Save results to a file? (file name, or press Enter to skip): " OUTPUT_FILE
     if [[ -n "$OUTPUT_FILE" ]]; then
-        OUTPUT_FILE="${OUTPUT_FILE/#\~/$HOME}"
+        if [[ "$OUTPUT_FILE" == /* || "$OUTPUT_FILE" == ~* ]]; then
+            OUTPUT_FILE="${OUTPUT_FILE/#\~/$HOME}"
+        elif [[ "$OUTPUT_FILE" != */* ]]; then
+            OUTPUT_FILE="$HOME/$OUTPUT_FILE"
+        fi
     fi
 
+    echo -e "${DIM}y = print every host checked, including clean ones. N = only print hits that need attention.${RESET}"
     read -rp "Verbose mode? Show every host, not just hits (y/N): " verbose_ans
     if [[ "$verbose_ans" =~ ^[Yy]$ ]]; then
         VERBOSE=1
@@ -422,6 +438,9 @@ START_TIME=$(date +%s)
 if [[ -n "$SINGLE_DOMAIN" ]]; then
     echo "[*] Scanning single host: $SINGLE_DOMAIN"
     check_host "$SINGLE_DOMAIN"
+    if [[ "$LAST_MATCHED" -eq 0 ]]; then
+        log SAFE "$SINGLE_DOMAIN -> No dangling CNAME or known takeover fingerprint found. This target does not appear vulnerable to subdomain takeover."
+    fi
 elif [[ -n "$INPUT_FILE" ]]; then
     TOTAL=$(grep -cve '^\s*$' "$INPUT_FILE")
     echo "[*] Loaded $TOTAL hosts from $INPUT_FILE"

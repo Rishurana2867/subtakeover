@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# subtakeover.sh - Subdomain Takeover Scanner
+# subtakeover.sh - Subdomain Takeover Triage Scanner
 #
 #   ████████╗ █████╗ ██╗  ██╗███████╗ ██████╗ ██╗   ██╗███████╗██████╗
 #   ╚══██╔══╝██╔══██╗██║ ██╔╝██╔════╝██╔═══██╗██║   ██║██╔════╝██╔══██╗
@@ -14,31 +14,42 @@
 #   LinkedIn  : linkedin.com/in/rishurana2867
 #   GitHub    : github.com/Rishurana2867
 #
-#   A lightweight, dependency-light subdomain takeover scanner.
+#   A lightweight, dependency-light subdomain takeover TRIAGE tool.
+#   It surfaces candidates; it does not prove exploitability. Always verify
+#   manually and only test targets you are authorised to test.
+#
+#   v1.4.0 changes:
+#     - No more green "NOT VULNERABLE". A host that matches nothing is now
+#       reported as "NO KNOWN FINGERPRINT" (neutral) - the scan only knows that
+#       nothing in its fingerprint list matched, not that the host is safe.
+#     - Dangling NS detection. For every NS record on a host:
+#         * NS hostname returns NXDOMAIN and its registrable parent domain is
+#           also unregistered (NXDOMAIN)  -> CRITICAL (priority 1): whole
+#           delegated zone may be takeable by registering that domain.
+#         * NS hostname NXDOMAIN but parent domain is registered -> LOW
+#           (priority 3): usually a stale record.
+#         * Nameserver resolves but does not answer authoritatively for the
+#           zone (lame delegation) -> LOW (priority 3): often a leftover or
+#           misconfigured server; check if the provider lets you claim the zone.
+#     - Findings are collected and printed at the end sorted by priority.
+#     - Fixed the CloudFront fingerprint (its '|' broke the field parser).
 #
 #   TWO WAYS TO RUN IT:
 #
-#   1) Interactive mode (just run it with no flags) - it will ask you
-#      whether you want to scan a single target or a file/folder, and
-#      you can point it at a path ANYWHERE on disk - no need to move
-#      your subdomains.txt into this script's folder.
-#
-#        ./subtakeover.sh
-#
-#   2) Flag mode (for scripting / CI / piping into other tools):
-#
+#   1) Interactive mode (no flags):   ./subtakeover.sh
+#   2) Flag mode:
 #        ./subtakeover.sh -d example.com
-#        ./subtakeover.sh -l /full/or/relative/path/to/subdomains.txt
+#        ./subtakeover.sh -l /path/to/subdomains.txt
 #        ./subtakeover.sh -l subdomains.txt -o out.txt -t 20 -v
 #
-#   Dependencies: bash, dig (or host), curl. Optional: xargs for speed.
+#   Dependencies: bash, dig (or host - but NS checks need dig), curl.
 #
 # ---------------------------------------------------------------------------
 
 set -uo pipefail
 
 # ----------------------------- version / update source -----------------------
-VERSION="1.3.0"
+VERSION="1.4.0"
 UPDATE_URL="https://raw.githubusercontent.com/Rishurana2867/subtakeover/main/subtakeover.sh"
 
 # ----------------------------- defaults -------------------------------------
@@ -49,25 +60,24 @@ THREADS=10
 TIMEOUT=8
 VERBOSE=0
 INSECURE_CURL="-k"
+FINDINGS_FILE=""
 
 BANNER="\033[1;36m"
 OK="\033[1;32m"
 WARN="\033[1;33m"
 VULN="\033[1;31m"
-SAFE="\033[1;32m"
+NOFP="\033[1;34m"
+LOWC="\033[0;33m"
 BOLD="\033[1m"
 DIM="\033[2m"
 RESET="\033[0m"
 
-# Tracks whether the most recent check_host call (direct, non-xargs call only —
-# i.e. single-domain mode) found anything. Used to print an explicit
-# NOT VULNERABLE line when nothing matched.
 LAST_MATCHED=0
 
 # ----------------------------- usage ----------------------------------------
 usage() {
     cat <<EOF
-subtakeover.sh v${VERSION} - Subdomain Takeover Scanner
+subtakeover.sh v${VERSION} - Subdomain Takeover Triage Scanner
 Created by Rishu Rana (@Rishurana2867 on Twitter/X, linkedin.com/in/rishurana2867)
 
 Run with no arguments for interactive mode (recommended):
@@ -88,6 +98,13 @@ Options:
   -V              Show version and exit
   -h              Show this help message
 
+Result states:
+  CRITICAL   Dangling NS whose parent domain looks registrable (priority 1)
+  VULNERABLE CNAME + response body both match a known fingerprint
+  CHECK      Needs manual verification (CNAME match w/o body, etc.)
+  LOW        Stale NS record / lame delegation - often just a leftover
+  NO KNOWN FINGERPRINT   Nothing matched. NOT a guarantee the host is safe.
+
 Examples:
   $0 -d test.example.com
   $0 -l ~/recon/targets/subdomains.txt -o takeover-results.txt -t 20 -v
@@ -97,9 +114,6 @@ EOF
 }
 
 # ----------------------------- self-update ------------------------------------
-# Downloads the latest subtakeover.sh from the GitHub repo and replaces this
-# file in place, preserving its executable permission. Keeps a one-step backup
-# (subtakeover.sh.bak) in case the update needs to be rolled back.
 update_self() {
     echo -e "${BANNER}[*] Checking for the latest version of subtakeover.sh...${RESET}"
 
@@ -148,7 +162,6 @@ update_self() {
 }
 
 # ----------------------------- arg parsing -----------------------------------
-# Only parse flags if at least one was actually passed. Zero args -> interactive mode.
 if [[ $# -gt 0 ]]; then
     while getopts "d:l:o:t:T:vuVh" opt; do
         case "$opt" in
@@ -178,6 +191,7 @@ RESOLVER="dig"
 if ! command -v dig >/dev/null 2>&1; then
     if command -v host >/dev/null 2>&1; then
         RESOLVER="host"
+        echo "[!] 'dig' not found - falling back to 'host'. Dangling NS checks will be skipped." >&2
     else
         echo "[!] Neither 'dig' nor 'host' found. Please install dnsutils/bind-tools." >&2
         exit 1
@@ -186,7 +200,7 @@ fi
 
 # ----------------------------- fingerprint database --------------------------
 # Format per line:  "cname_pattern|body_or_header_fingerprint|service_name"
-# Pattern matching is case-insensitive substring matching.
+# NOTE: the body fingerprint must not contain a literal '|'.
 FINGERPRINTS=(
 "github.io|There isn't a GitHub Pages site here|GitHub Pages"
 "herokuapp.com|No such app|Heroku"
@@ -197,7 +211,7 @@ FINGERPRINTS=(
 "cloudapp.net|404 Web Site not found|Azure Cloud Service"
 "blob.core.windows.net|BlobNotFound|Azure Blob Storage"
 "trafficmanager.net|Error 404|Azure Traffic Manager"
-"cloudfront.net|ERROR\|Bad Request|Amazon CloudFront"
+"cloudfront.net|The request could not be satisfied|Amazon CloudFront"
 "fastly.net|Fastly error: unknown domain|Fastly"
 "pantheonsite.io|The gods are wise|Pantheon"
 "wordpress.com|Do you want to register|WordPress.com"
@@ -228,16 +242,25 @@ log() {
     local msg="$*"
     local line
     case "$level" in
+        CRIT) line=$(printf "${VULN}${BOLD}[CRITICAL - DANGLING NS, PARENT DOMAIN REGISTRABLE]${RESET} %s" "$msg") ;;
         VULN) line=$(printf "${VULN}${BOLD}[VULNERABLE - SUBDOMAIN TAKEOVER]${RESET} %s" "$msg") ;;
         WARN) line=$(printf "${WARN}${BOLD}[CHECK - VERIFY MANUALLY]${RESET} %s" "$msg") ;;
+        LOW)  line=$(printf "${LOWC}${BOLD}[LOW - STALE NS / LAME DELEGATION]${RESET} %s" "$msg") ;;
         OK)   line=$(printf "${OK}[OK]${RESET} %s" "$msg") ;;
-        SAFE) line=$(printf "${SAFE}${BOLD}[NOT VULNERABLE - NO TAKEOVER FOUND]${RESET} %s" "$msg") ;;
+        NOFP) line=$(printf "${NOFP}${BOLD}[NO KNOWN FINGERPRINT]${RESET} %s" "$msg") ;;
         *)    line=$(printf "[*] %s" "$msg") ;;
     esac
     echo -e "$line"
     if [[ -n "$OUTPUT_FILE" ]]; then
-        echo "$msg" | sed -E 's/\x1B\[[0-9;]*[a-zA-Z]//g' >> "$OUTPUT_FILE"
+        echo "[$level] $msg" | sed -E 's/\x1B\[[0-9;]*[a-zA-Z]//g' >> "$OUTPUT_FILE"
     fi
+}
+
+# Record a finding for the sorted end-of-scan summary.
+# priority: 1 = critical, 2 = check/vulnerable, 3 = low
+record_finding() {
+    local prio="$1"; shift
+    [[ -n "${FINDINGS_FILE:-}" ]] && printf '%s\t%s\n' "$prio" "$*" >> "$FINDINGS_FILE"
 }
 
 get_cname() {
@@ -256,6 +279,73 @@ resolves_ip() {
     else
         host -W "$TIMEOUT" "$host" 2>/dev/null | grep "has address" | awk '{print $NF}'
     fi
+}
+
+# ---- DNS status helper: prints NOERROR / NXDOMAIN / SERVFAIL / REFUSED / NOREPLY
+dns_status() {
+    local rtype="$1" name="$2" st
+    st=$(dig +time="$TIMEOUT" +tries=1 +noall +comments "$name" "$rtype" 2>/dev/null \
+         | grep -o 'status: [A-Z]*' | head -1 | awk '{print $2}')
+    echo "${st:-NOREPLY}"
+}
+
+# ---- Heuristic registrable-domain extractor (no public suffix list needed).
+# Handles the common 2nd-level ccTLD patterns (co.uk, com.au, co.in, ...).
+# It is a heuristic: for exotic suffixes, verify the result manually.
+registrable_domain() {
+    local d="${1%.}"
+    local IFS='.'
+    local -a p
+    read -ra p <<< "$d"
+    local n=${#p[@]}
+    if (( n <= 2 )); then echo "$d"; return; fi
+    local sld="${p[n-2]}" tld="${p[n-1]}"
+    if [[ ${#tld} -eq 2 && "$sld" =~ ^(co|com|org|net|gov|edu|ac|or|ne|go|gob|nom|ltd|plc|me|sch|mil|id)$ ]]; then
+        echo "${p[n-3]}.${sld}.${tld}"
+    else
+        echo "${sld}.${tld}"
+    fi
+}
+
+# ---- Dangling NS / lame delegation check.
+# Sets NS_FOUND=1 if anything was reported.
+check_ns() {
+    local host="$1"
+    NS_FOUND=0
+    [[ "$RESOLVER" != "dig" ]] && return 0
+
+    local ns_list
+    ns_list=$(dig +short +time="$TIMEOUT" +tries=1 NS "$host" 2>/dev/null | sed 's/\.$//' | grep -v '^$')
+    [[ -z "$ns_list" ]] && return 0
+
+    local ns st parent pst ip out
+    while read -r ns; do
+        [[ -z "$ns" ]] && continue
+        st=$(dns_status A "$ns")
+
+        if [[ "$st" == "NXDOMAIN" ]]; then
+            parent=$(registrable_domain "$ns")
+            pst=$(dns_status SOA "$parent")
+            if [[ "$pst" == "NXDOMAIN" ]]; then
+                log CRIT "$host -> NS $ns returns NXDOMAIN and parent domain '$parent' is NXDOMAIN too (looks free to register). Registering it may let you take over the whole delegated zone. Confirm with whois/registrar before anything else."
+                record_finding 1 "CRITICAL  $host -> NS $ns | parent '$parent' appears unregistered"
+            else
+                log LOW "$host -> NS $ns returns NXDOMAIN but parent domain '$parent' is registered (status: $pst). Likely a stale record, not directly takeable."
+                record_finding 3 "LOW       $host -> NS $ns NXDOMAIN, parent '$parent' registered"
+            fi
+            NS_FOUND=1
+
+        elif [[ "$st" == "NOERROR" ]]; then
+            ip=$(dig +short +time="$TIMEOUT" +tries=1 A "$ns" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+            [[ -z "$ip" ]] && continue
+            out=$(dig +time="$TIMEOUT" +tries=1 +norecurse +noall +comments @"$ip" SOA "$host" 2>/dev/null)
+            if ! grep -q 'status: NOERROR' <<< "$out" || ! grep -qE 'flags:.* aa[ ;]' <<< "$out"; then
+                log LOW "$host -> NS $ns ($ip) is not authoritative for the zone (lame delegation). Often a leftover or misconfigured server; check whether the DNS provider lets you claim the zone."
+                record_finding 3 "LOW       $host -> NS $ns lame delegation"
+                NS_FOUND=1
+            fi
+        fi
+    done <<< "$ns_list"
 }
 
 check_host() {
@@ -277,8 +367,12 @@ check_host() {
         fi
     fi
 
+    # Arrays cannot be exported to xargs subshells, so rebuild from the exported string.
+    local -a FPS
+    mapfile -t FPS <<< "$FINGERPRINTS_STR"
+
     local matched=0
-    for fp in "${FINGERPRINTS[@]}"; do
+    for fp in "${FPS[@]}"; do
         IFS='|' read -r cname_pat body_pat service <<< "$fp"
 
         local cname_hit=0
@@ -293,25 +387,34 @@ check_host() {
 
         if [[ "$cname_hit" -eq 1 && "$body_hit" -eq 1 ]]; then
             log VULN "$host -> CNAME: ${cname:-none} -> matches [$service] fingerprint (CNAME + response body). Likely TAKEOVER-ABLE."
+            record_finding 2 "VULNERABLE $host -> $cname [$service] (CNAME + body)"
             matched=1
         elif [[ "$cname_hit" -eq 1 && -z "$ip" ]]; then
             log WARN "$host -> CNAME: $cname points to [$service] but host does not resolve to an IP. Possible dangling record — verify manually."
+            record_finding 2 "CHECK      $host -> $cname [$service] (no IP, possible dangling)"
             matched=1
         elif [[ "$cname_hit" -eq 1 ]]; then
             log WARN "$host -> CNAME: $cname matches [$service] pattern but response body didn't confirm. Review manually."
+            record_finding 2 "CHECK      $host -> $cname [$service] (body not confirmed)"
             matched=1
         fi
     done
 
+    # Dangling NS / lame delegation
+    check_ns "$host"
+    [[ "$NS_FOUND" -eq 1 ]] && matched=1
+
     if [[ "$matched" -eq 0 && "$VERBOSE" -eq 1 ]]; then
-        log OK "$host -> CNAME: ${cname:-none} | IP: ${ip:-unresolved} | no known takeover fingerprint matched"
+        log OK "$host -> CNAME: ${cname:-none} | IP: ${ip:-unresolved} | no known fingerprint matched (this is not a guarantee the host is safe)"
     fi
 
     LAST_MATCHED="$matched"
 }
 
-export -f check_host get_cname resolves_ip log
-export RESOLVER TIMEOUT OUTPUT_FILE VERBOSE INSECURE_CURL BANNER OK WARN VULN RESET
+export -f check_host get_cname resolves_ip log record_finding dns_status registrable_domain check_ns
+FINGERPRINTS_STR=$(printf '%s\n' "${FINGERPRINTS[@]}")
+export FINGERPRINTS_STR
+export RESOLVER TIMEOUT OUTPUT_FILE VERBOSE INSECURE_CURL BANNER OK WARN VULN NOFP LOWC BOLD DIM RESET FINDINGS_FILE
 
 print_banner() {
     echo -e "${BANNER}"
@@ -322,7 +425,7 @@ print_banner() {
     echo "      ██║   ██║  ██║██║  ██╗███████╗╚██████╔╝ ╚████╔╝ ███████╗██║  ██║"
     echo "      ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝ ╚═════╝   ╚═══╝  ╚══════╝╚═╝  ╚═╝"
     echo ""
-    echo "   Subdomain Takeover Scanner — v${VERSION}"
+    echo "   Subdomain Takeover Triage Scanner — v${VERSION}"
     echo "   Created by Rishu Rana"
     echo "   Twitter/X : @Rishurana2867"
     echo "   LinkedIn  : linkedin.com/in/rishurana2867"
@@ -347,7 +450,7 @@ run_interactive() {
             ;;
         2)
             read -rp "Enter the full path to your subdomains file: " INPUT_FILE
-            INPUT_FILE="${INPUT_FILE/#\~/$HOME}"   # expand leading ~
+            INPUT_FILE="${INPUT_FILE/#\~/$HOME}"
             if [[ ! -f "$INPUT_FILE" ]]; then
                 local fname
                 fname="$(basename "$INPUT_FILE")"
@@ -410,6 +513,23 @@ run_interactive() {
     echo ""
 }
 
+# ----------------------------- end-of-scan summary ----------------------------
+print_summary() {
+    [[ -z "${FINDINGS_FILE:-}" || ! -s "$FINDINGS_FILE" ]] && return
+    local summary
+    summary=$(sort -t$'\t' -k1,1n -s "$FINDINGS_FILE" | cut -f2-)
+    echo ""
+    echo -e "${BOLD}=== Findings sorted by priority (critical first) ===${RESET}"
+    echo "$summary"
+    if [[ -n "$OUTPUT_FILE" ]]; then
+        {
+            echo ""
+            echo "=== Findings sorted by priority (critical first) ==="
+            echo "$summary"
+        } >> "$OUTPUT_FILE"
+    fi
+}
+
 # ----------------------------- main -------------------------------------------
 if [[ $# -eq 0 ]]; then
     run_interactive
@@ -433,18 +553,23 @@ if [[ -n "$OUTPUT_FILE" ]]; then
     : > "$OUTPUT_FILE"
 fi
 
+FINDINGS_FILE=$(mktemp)
+export FINDINGS_FILE
+trap 'rm -f "$FINDINGS_FILE"' EXIT
+
 START_TIME=$(date +%s)
 
 if [[ -n "$SINGLE_DOMAIN" ]]; then
     echo "[*] Scanning single host: $SINGLE_DOMAIN"
     check_host "$SINGLE_DOMAIN"
     if [[ "$LAST_MATCHED" -eq 0 ]]; then
-        log SAFE "$SINGLE_DOMAIN -> No dangling CNAME or known takeover fingerprint found. This target does not appear vulnerable to subdomain takeover."
+        log NOFP "$SINGLE_DOMAIN -> None of the ${#FINGERPRINTS[@]} known fingerprints or NS checks matched. This does NOT mean the host is safe: a service outside the fingerprint list would look the same. Verify manually if the CNAME points to a third-party service."
     fi
 elif [[ -n "$INPUT_FILE" ]]; then
     TOTAL=$(grep -cve '^\s*$' "$INPUT_FILE")
     echo "[*] Loaded $TOTAL hosts from $INPUT_FILE"
     echo "[*] Running with $THREADS parallel workers (timeout ${TIMEOUT}s per host)"
+    echo "[*] Checks: ${#FINGERPRINTS[@]} CNAME/body fingerprints + dangling NS / lame delegation"
     echo ""
 
     if command -v xargs >/dev/null 2>&1; then
@@ -459,8 +584,11 @@ fi
 END_TIME=$(date +%s)
 ELAPSED=$((END_TIME - START_TIME))
 
+print_summary
+
 echo ""
 echo "[*] Scan complete in ${ELAPSED}s."
+echo "[*] Hosts with no hit are reported as 'no known fingerprint', not as 'safe'."
 if [[ -n "$OUTPUT_FILE" ]]; then
     echo "[*] Results saved to: $OUTPUT_FILE"
 fi
